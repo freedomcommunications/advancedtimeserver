@@ -37,7 +37,7 @@ jobs:
       TAG: ${{ github.event.inputs.version || github.ref_name }}
       NOTES: ${{ github.event.inputs.notes }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0 # tags + history: the version comes from the tag
 
@@ -58,12 +58,12 @@ jobs:
             git push origin "$TAG" # a tag pushed by this workflow doesn't start it again
           fi
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache: true
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
