@@ -22,7 +22,7 @@ import (
 const projectRepo = "https://github.com/freedomcommunications/advancedtimeserver.git"
 
 // setupVersion goes up whenever systemSetupScript changes.
-const setupVersion = "1.1.1"
+const setupVersion = "1.1.2"
 
 const systemSetupScript = `
 set -u
@@ -54,8 +54,9 @@ case " $OPTS " in *" -n "*) ;; *) gpsd_set GPSD_OPTIONS "$(echo "$OPTS -n" | sed
 echo pps_ldisc >/etc/modules-load.d/advntp-gps.conf
 modprobe pps_ldisc 2>/dev/null || true
 # ---- Dashboard GPS picker helper ----
+[ -L "$DATA/gps" ] && rm -f "$DATA/gps"   # never follow a link the service user planted
 mkdir -p "$DATA/gps"
-chown advntp:advntp "$DATA/gps" 2>/dev/null || true
+chown -h advntp:advntp "$DATA/gps" 2>/dev/null || true
 cat >/etc/systemd/system/advntp-gps.path <<EOF
 [Unit]
 Description=Advanced Time Server — watch for a GPS receiver picked on the Dashboard
@@ -162,11 +163,11 @@ func runSystemSetup(dataDir string) {
 		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 		web.WriteUpdateStatus(web.UpdateStatus{State: "failed", Version: version,
 			Message: "GPS tools setup failed: " + lines[len(lines)-1] + " — run sudo advntp-update on the server"})
-		_ = os.WriteFile(filepath.Join(dataDir, "updates", "setup-failed"), out, 0o644) // no retry loop
+		_ = web.WriteFileNoFollow(filepath.Join(dataDir, "updates"), "setup-failed", out, 0o644) // no retry loop
 		_ = os.Remove(req)
 		return
 	}
-	_ = os.WriteFile(setupDoneFile(dataDir), []byte(setupVersion), 0o644)
+	_ = web.WriteFileNoFollow(filepath.Join(dataDir, "updates"), "setup-done", []byte(setupVersion), 0o644)
 	_ = os.Remove(req)
 	msg := "installed and running"
 	for _, l := range strings.Split(string(out), "\n") { // what happened to the project folder

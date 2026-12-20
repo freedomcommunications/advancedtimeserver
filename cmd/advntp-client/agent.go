@@ -46,6 +46,9 @@ type Agent struct {
 	disc        *discipline // clock discipline, while this agent sets the clock
 	remoteBusy  bool        // carrying out a pushed update / reboot
 	wake        chan struct{}
+
+	adminFails int       // wrong computer-admin logins in a row (system agent)
+	adminWait  time.Time // no more tries until then
 }
 
 type histPoint struct {
@@ -58,6 +61,7 @@ func runAgent(path string, system bool, listen string) error {
 	a := &Agent{path: path, system: system, wake: make(chan struct{}, 1)}
 	a.canSet = system || isRoot()
 	if system {
+		secureSystemDir()   // (Windows) older versions left the folder open to all users
 		settleUpdateState() // did a pushed update restart us / did the computer reboot?
 		go osTimeGuard()    // keep Windows Time / timesyncd / chrony from coming back
 		if isRelay {
@@ -115,7 +119,11 @@ func systemToken() (string, error) {
 		return "", err
 	}
 	t := store.RandHex(32)
-	return t, os.WriteFile(p, []byte(t), 0o644)
+	if err := os.WriteFile(p, []byte(t), 0o644); err != nil {
+		return "", err
+	}
+	secureSystemDir() // (Windows) users may read this token, nothing else there
+	return t, nil
 }
 
 func (a *Agent) kick() {
@@ -396,11 +404,57 @@ func (a *Agent) apiFingerprint(w http.ResponseWriter, r *http.Request) {
 	jsonOut(w, 200, map[string]string{"server": srv, "fingerprint": fp})
 }
 
+// adminLogin is the computer administrator login the desktop app sends
+// with requests that change which server the system time client trusts.
+type adminLogin struct {
+	AdminUser     string `json:"admin_user"`
+	AdminPassword string `json:"admin_password"`
+}
+
+var errAdminNeeded = errors.New("admin login needed: enter the username and password of an administrator of this computer")
+
+// checkAdmin guards the system agent: its control token is readable by every
+// local user (so the app can show status), so registering it, pointing it at
+// another server or forgetting its registration — which decides who sets
+// this computer's clock — also needs an administrator's login.
+func (a *Agent) checkAdmin(l adminLogin) error {
+	if !a.system {
+		return nil // the app's own agent: only that app has its token
+	}
+	if l.AdminUser == "" || l.AdminPassword == "" {
+		return errAdminNeeded
+	}
+	a.mu.Lock()
+	wait := time.Until(a.adminWait)
+	a.mu.Unlock()
+	if wait > 0 {
+		return fmt.Errorf("too many wrong administrator logins — try again in %d s", int(wait.Seconds())+1)
+	}
+	err := checkComputerLogin(l.AdminUser, l.AdminPassword)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err != nil {
+		a.adminFails++
+		if a.adminFails >= 5 {
+			a.adminFails, a.adminWait = 0, time.Now().Add(5*time.Minute)
+		}
+		log.Printf("agent: refused a change to the system time client (administrator login: %v)", err)
+		return fmt.Errorf("administrator login: %v", err)
+	}
+	a.adminFails = 0
+	return nil
+}
+
 func (a *Agent) apiRegister(w http.ResponseWriter, r *http.Request) {
 	var q struct {
 		Server, Name, Username, Password, Fingerprint string
+		adminLogin
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 16384)).Decode(&q); err != nil {
+		fail(w, err)
+		return
+	}
+	if err := a.checkAdmin(q.adminLogin); err != nil {
 		fail(w, err)
 		return
 	}
@@ -457,8 +511,15 @@ func (a *Agent) apiSettings(w http.ResponseWriter, r *http.Request) {
 
 // apiServer changes the server address of a registered device.
 func (a *Agent) apiServer(w http.ResponseWriter, r *http.Request) {
-	var q struct{ Server string }
+	var q struct {
+		Server string
+		adminLogin
+	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&q); err != nil {
+		fail(w, err)
+		return
+	}
+	if err := a.checkAdmin(q.adminLogin); err != nil {
 		fail(w, err)
 		return
 	}
@@ -486,6 +547,12 @@ func (a *Agent) apiServer(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *Agent) apiForget(w http.ResponseWriter, r *http.Request) {
+	var q adminLogin
+	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&q)
+	if err := a.checkAdmin(q); err != nil {
+		fail(w, err)
+		return
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err := os.Remove(a.path); err != nil && !os.IsNotExist(err) {

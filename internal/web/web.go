@@ -140,7 +140,14 @@ func secureHeaders(h http.Handler) http.Handler {
 		rw.Header().Set("X-Content-Type-Options", "nosniff")
 		rw.Header().Set("X-Frame-Options", "DENY")
 		rw.Header().Set("Referrer-Policy", "no-referrer")
-		rw.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'")
+		// scripts only from our own files: no inline script, so injected
+		// markup can never run code
+		rw.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+		rw.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
+		rw.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		if r.TLS != nil {
+			rw.Header().Set("Strict-Transport-Security", "max-age=31536000")
+		}
 		h.ServeHTTP(rw, r)
 	})
 }
@@ -193,24 +200,57 @@ func clean(s string, n int) string {
 	return s
 }
 
+// loginKey groups failed logins by address; IPv6 by /64, since one machine
+// normally has a whole /64 to pick addresses from.
+func loginKey(ip string) string {
+	a := net.ParseIP(ip)
+	if a == nil || a.To4() != nil {
+		return ip
+	}
+	return a.Mask(net.CIDRMask(64, 128)).String() + "/64"
+}
+
 // loginLocked reports whether ip has too many recent failed logins.
 func (w *Web) loginLocked(ip string) bool {
+	k := loginKey(ip)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	var recent []time.Time
-	for _, t := range w.fails[ip] {
+	for _, t := range w.fails[k] {
 		if time.Since(t) < 10*time.Minute {
 			recent = append(recent, t)
 		}
 	}
-	w.fails[ip] = recent
+	if len(recent) == 0 {
+		delete(w.fails, k)
+	} else {
+		w.fails[k] = recent
+	}
 	return len(recent) >= 5
 }
 
 func (w *Web) loginFailed(ip string) {
 	w.mu.Lock()
-	w.fails[ip] = append(w.fails[ip], time.Now())
-	w.mu.Unlock()
+	defer w.mu.Unlock()
+	if len(w.fails) > 10000 { // keep memory bounded: forget entries that expired
+		for k, ts := range w.fails {
+			if len(ts) == 0 || time.Since(ts[len(ts)-1]) > 10*time.Minute {
+				delete(w.fails, k)
+			}
+		}
+	}
+	k := loginKey(ip)
+	w.fails[k] = append(w.fails[k], time.Now())
+}
+
+// pruneSessions drops expired admin sessions (called on each login).
+func (w *Web) pruneSessionsLocked() {
+	now := time.Now()
+	for t, s := range w.sessions {
+		if now.After(s.exp) {
+			delete(w.sessions, t)
+		}
+	}
 }
 
 // ---------- auth ----------
@@ -307,8 +347,9 @@ func (w *Web) apiLogin(rw http.ResponseWriter, r *http.Request) {
 	log.Printf("web: %s logged in from %s", q.Username, ip)
 	tok := store.RandHex(32)
 	w.mu.Lock()
+	w.pruneSessionsLocked()
 	w.sessions[tok] = session{user: q.Username, exp: time.Now().Add(12 * time.Hour)}
-	delete(w.fails, ip)
+	delete(w.fails, loginKey(ip))
 	w.mu.Unlock()
 	http.SetCookie(rw, &http.Cookie{Name: cookieName, Value: tok, Path: "/", HttpOnly: true,
 		Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode, MaxAge: 12 * 3600})

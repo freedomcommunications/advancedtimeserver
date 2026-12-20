@@ -15,6 +15,44 @@ async function agent(method, path, body) {
   return r.data;
 }
 
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const isSystem = () => st && st.mode === 'system';
+
+// Changes to the system time client (which server it trusts) need a login of
+// an administrator of this computer, checked by the system agent itself.
+// fn(extra) does the request with the login added; the dialog stays open on a
+// wrong password. Resolves true when done, false when cancelled.
+let caAction = null;
+function asComputerAdmin(why, fn) {
+  if (!isSystem()) return fn({}).then(() => true);
+  return new Promise(resolve => {
+    caAction = { fn, resolve };
+    $('caWhy').textContent = why;
+    $('caErr').textContent = '';
+    $('caPass').value = '';
+    show('caModal', true);
+    ($('caUser').value ? $('caPass') : $('caUser')).focus();
+  });
+}
+$('caCancel').onclick = () => {
+  $('caPass').value = ''; show('caModal', false);
+  if (caAction) caAction.resolve(false);
+  caAction = null;
+};
+$('caForm').onsubmit = async e => {
+  e.preventDefault();
+  if (!caAction) return;
+  $('caOk').disabled = true; $('caErr').textContent = '';
+  try {
+    await caAction.fn({ admin_user: $('caUser').value.trim(), admin_password: $('caPass').value });
+    $('caPass').value = ''; show('caModal', false);
+    caAction.resolve(true); caAction = null;
+  } catch (err) {
+    $('caErr').textContent = err.message;
+    $('caPass').select();
+  } finally { $('caOk').disabled = false; }
+};
+
 function banner(text, cls) {
   if (Date.now() < okBannerUntil && cls !== 'ok') return;
   $('banner').textContent = text || '';
@@ -83,7 +121,7 @@ function render() {
     show('macSet', info.platform === 'darwin' && st.mode !== 'system');
     $('adjustInfo').textContent = st.last_adjust ? 'Last correction: ' + st.last_adjust : '';
     if (st.key) {
-      $('keyInfo').innerHTML = `ID <span class="mono">${st.key.id}</span> · ${st.key.alg} · issued ${new Date(st.key.issued).toLocaleString(undefined, st.clock24 ? { hour12: false } : {})}` +
+      $('keyInfo').innerHTML = `ID <span class="mono">${esc(st.key.id)}</span> · ${esc(st.key.alg)} · issued ${new Date(st.key.issued).toLocaleString(undefined, st.clock24 ? { hour12: false } : {})}` +
         (st.last_checkin_ms ? `<br><span class="muted">last check-in ${ago(st.last_checkin_ms)} — new keys from the server arrive automatically</span>` : '');
     }
     $('keyEvent').textContent = st.last_event || '';
@@ -198,17 +236,20 @@ $('fpYes').onclick = () => {
   $('lmServer').textContent = pendingReg.server;
   $('lmErr').textContent = '';
   $('lmPass').value = '';
+  $('lmCaPass').value = '';
+  show('lmSys', isSystem());
   if (!$('lmUser').value) $('lmUser').value = 'admin';
   show('loginModal', true);
   $('lmPass').focus();
 };
-$('lmCancel').onclick = () => { $('lmPass').value = ''; pendingReg = null; show('loginModal', false); };
+$('lmCancel').onclick = () => { $('lmPass').value = ''; $('lmCaPass').value = ''; pendingReg = null; show('loginModal', false); };
 $('loginForm').onsubmit = async e => {
   e.preventDefault();
   $('lmOk').disabled = true; $('lmErr').textContent = '';
   try {
-    await agent('POST', '/register', { ...pendingReg, username: $('lmUser').value, password: $('lmPass').value });
-    $('lmPass').value = '';
+    const ca = isSystem() ? { admin_user: $('lmCaUser').value.trim(), admin_password: $('lmCaPass').value } : {};
+    await agent('POST', '/register', { ...pendingReg, username: $('lmUser').value, password: $('lmPass').value, ...ca });
+    $('lmPass').value = ''; $('lmCaPass').value = '';
     show('loginModal', false);
     pendingReg = null;
     await poll();
@@ -239,7 +280,10 @@ $('adminOnly').onclick = async () => {
 
 async function forget(confirmText) {
   if (confirmText && !confirm(confirmText)) return;
-  try { await agent('POST', '/forget'); await poll(); } catch (err) { banner(err.message); }
+  try {
+    if (await asComputerAdmin('Forgetting the registration stops this computer getting time from the server.',
+      extra => agent('POST', '/forget', extra))) await poll();
+  } catch (err) { banner(err.message); }
 }
 $('cancelReg').onclick = () => forget();
 $('forget').onclick = () => forget('Forget this registration? The device will need to register and be approved again.');
@@ -279,8 +323,8 @@ $('srvCancel').onclick = () => show('srvForm', false);
 $('srvForm').onsubmit = async e => {
   e.preventDefault();
   try {
-    await agent('POST', '/server', { server: $('srvNew').value });
-    show('srvForm', false); await poll();
+    if (await asComputerAdmin('Changing the server address.',
+      extra => agent('POST', '/server', { server: $('srvNew').value, ...extra }))) { show('srvForm', false); await poll(); }
   } catch (err) { $('srvErr').textContent = err.message; }
 };
 

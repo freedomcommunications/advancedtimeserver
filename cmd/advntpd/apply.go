@@ -47,10 +47,16 @@ func applyUpdate(args []string) {
 		web.WriteUpdateStatus(web.UpdateStatus{State: "failed", Version: v, Message: err.Error()})
 		os.Remove(pending)
 	}
-	work := filepath.Join(dir, "extract")
-	os.RemoveAll(work)
+	// Unpack into a fresh root-only folder, never inside the data folder: the
+	// service user owns that, and must not be able to swap the new program
+	// between the signature check and its installation.
+	work, err := os.MkdirTemp("", "advntp-update-")
+	if err != nil {
+		fail("", err)
+		return
+	}
 	defer os.RemoveAll(work)
-	m, err := update.Open(pending, work)
+	m, err := update.Open(pending, filepath.Join(work, "files"))
 	if err != nil {
 		fail("", err)
 		return
@@ -60,7 +66,7 @@ func applyUpdate(args []string) {
 		return
 	}
 	arch := runtime.GOARCH
-	newBin := filepath.Join(work, "advntpd-linux-"+arch)
+	newBin := filepath.Join(work, "files", "advntpd-linux-"+arch)
 	if _, err := os.Stat(newBin); err != nil {
 		fail(m.Version, fmt.Errorf("the update has no program for this CPU (linux/%s)", arch))
 		return

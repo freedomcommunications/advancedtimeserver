@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -192,4 +193,26 @@ func importConfig(src string) error {
 		return err
 	}
 	return copyFile(src, dst)
+}
+
+// secureSystemDir limits the data folder in ProgramData, which by default
+// lets every local user read files and add new ones there: only SYSTEM and
+// Administrators may use it, except that users can read agent.token (the
+// desktop app shows status with it). The device key in client.json and the
+// folders pushed updates are unpacked into are then out of their reach.
+func secureSystemDir() {
+	dir := systemDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return
+	}
+	const system, admins, users = "*S-1-5-18", "*S-1-5-32-544", "*S-1-5-32-545"
+	if out, err := run("icacls", dir, "/inheritance:r", "/grant:r",
+		system+":(OI)(CI)F", admins+":(OI)(CI)F", users+":(RX)", "/Q"); err != nil {
+		log.Printf("could not limit access to %s: %v %s", dir, err, out)
+		return
+	}
+	_, _ = run("icacls", filepath.Join(dir, "*"), "/reset", "/T", "/C", "/Q") // files: folder's rules only
+	if _, err := os.Stat(filepath.Join(dir, "agent.token")); err == nil {
+		_, _ = run("icacls", filepath.Join(dir, "agent.token"), "/grant", users+":(R)", "/Q")
+	}
 }

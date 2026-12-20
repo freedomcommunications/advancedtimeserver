@@ -39,10 +39,8 @@ func updatesDir() string { return filepath.Join(DataDir, "updates") }
 func WriteUpdateStatus(s UpdateStatus) {
 	s.At = time.Now()
 	b, _ := json.MarshalIndent(s, "", "  ")
-	_ = os.MkdirAll(updatesDir(), 0o755)
-	tmp := filepath.Join(updatesDir(), "status.json.tmp")
-	if os.WriteFile(tmp, b, 0o644) == nil {
-		_ = os.Rename(tmp, filepath.Join(updatesDir(), "status.json"))
+	if ensurePlainDir(updatesDir()) == nil {
+		_ = WriteFileNoFollow(updatesDir(), "status.json", b, 0o644)
 	}
 }
 

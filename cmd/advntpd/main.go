@@ -103,7 +103,12 @@ func main() {
 	web.DataDir = *dataDir
 	requestSystemSetup(*dataDir)
 	w := web.New(st, clock, ns, port)
-	srv := &http.Server{Addr: *webAddr, Handler: w.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: *webAddr, Handler: w.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       10 * time.Minute, // room for a 200 MB update upload on a slow link
+		WriteTimeout:      10 * time.Minute, // and for clients downloading one
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    64 << 10}
 	go func() {
 		var err error
 		if *plain {

@@ -119,8 +119,26 @@
   <input id="lmUser" autocomplete="username" required>
   <label>Admin password</label>
   <input id="lmPass" type="password" autocomplete="current-password" required>
+  <div id="lmSys" class="hide">
+    <p class="small muted">This computer's system time client is installed, so registering it also needs an administrator of <b>this computer</b>.</p>
+    <label>Computer administrator</label>
+    <input id="lmCaUser" autocomplete="off" placeholder="account name on this computer">
+    <label>Its password</label>
+    <input id="lmCaPass" type="password" autocomplete="off">
+  </div>
   <div class="err" id="lmErr"></div>
   <div class="actions right"><button type="button" id="lmCancel">Cancel</button><button class="primary" id="lmOk">Request key</button></div>
+</form></div>
+
+<div class="modal hide" id="caModal"><form class="card" id="caForm">
+  <h3>Administrator of this computer</h3>
+  <p class="small muted" style="margin-top:0"><span id="caWhy"></span> The system time client decides this computer's clock, so this needs the username and password of an administrator of this computer. They're checked by this computer and not saved.</p>
+  <label>Username</label>
+  <input id="caUser" autocomplete="off" required>
+  <label>Password</label>
+  <input id="caPass" type="password" autocomplete="off" required>
+  <div class="err" id="caErr"></div>
+  <div class="actions right"><button type="button" id="caCancel">Cancel</button><button class="primary" id="caOk">Continue</button></div>
 </form></div>
 
 <script src="app.js"></script>

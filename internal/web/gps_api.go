@@ -54,10 +54,8 @@ func gpsDir() string { return filepath.Join(DataDir, "gps") }
 func WriteGPSStatus(s GPSApplyStatus) {
 	s.At = time.Now()
 	b, _ := json.MarshalIndent(s, "", "  ")
-	_ = os.MkdirAll(gpsDir(), 0o755)
-	tmp := filepath.Join(gpsDir(), "status.json.tmp")
-	if os.WriteFile(tmp, b, 0o644) == nil {
-		_ = os.Rename(tmp, filepath.Join(gpsDir(), "status.json"))
+	if ensurePlainDir(gpsDir()) == nil {
+		_ = WriteFileNoFollow(gpsDir(), "status.json", b, 0o644)
 	}
 }
 

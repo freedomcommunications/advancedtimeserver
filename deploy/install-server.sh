@@ -31,7 +31,8 @@ WEBUPD_PATH=/etc/systemd/system/advntp-updater.path
 WEBUPD_SVC=/etc/systemd/system/advntp-updater.service
 GPS_PATH=/etc/systemd/system/advntp-gps.path
 GPS_SVC=/etc/systemd/system/advntp-gps.service
-CHANGES="$DATA/.installer-changes"   # what we changed, so uninstall can undo it
+CHANGES=/var/lib/advntp-installer-changes   # what we changed, so uninstall can undo it (root-only)
+OLD_CHANGES="$DATA/.installer-changes"       # where older installers kept it (service user's folder)
 LOG=/var/log/advntp-install.log
 
 # ---------- output helpers ----------
@@ -41,7 +42,17 @@ ok()   { echo "    ${G}✓${N} $*"; echo "    ok: $*" >>"$LOG"; }
 warn() { echo "    ${Y}!${N} $*"; echo "    warn: $*" >>"$LOG"; }
 die()  { echo "${R}error:${N} $*" >&2; echo "error: $*" >>"$LOG"; exit 1; }
 run()  { echo "    \$ $*" >>"$LOG"; "$@" >>"$LOG" 2>&1; }
-note_change() { mkdir -p "$DATA"; grep -qxF "$1" "$CHANGES" 2>/dev/null || echo "$1" >>"$CHANGES"; }
+# Move the change list out of the service user's folder (older installers
+# kept it there); only plain lines we write ourselves are carried over.
+migrate_changes() {
+  if [ -f "$OLD_CHANGES" ] && [ ! -L "$OLD_CHANGES" ]; then
+    grep -xE 'chrony-port0|ufw-enabled|disabled:[A-Za-z0-9@._-]+|ufw-rules:[0-9]+,[0-9]+' "$OLD_CHANGES" >>"$CHANGES" 2>/dev/null || true
+  fi
+  rm -f "$OLD_CHANGES"
+  [ -f "$CHANGES" ] && chmod 600 "$CHANGES"
+  return 0
+}
+note_change() { grep -qxF "$1" "$CHANGES" 2>/dev/null || { echo "$1" >>"$CHANGES"; chmod 600 "$CHANGES"; }; }
 ask_yn() { # ask_yn "question" default(Y/N)
   if [ "$INTERACTIVE" -ne 1 ]; then [ "$2" = Y ]; return; fi
   local a; read -r -p "    $1 [$( [ "$2" = Y ] && echo Y/n || echo y/N )]: " a
@@ -141,8 +152,13 @@ uninstall() {
   rm -f "$UNIT" "$BIN" "$BIN.prev" "$UPDATER" "$WEBUPD_PATH" "$WEBUPD_SVC" "$GPS_PATH" "$GPS_SVC" /etc/modules-load.d/advntp-gps.conf
   run systemctl daemon-reload || true
   ok "service and program removed"
+  migrate_changes
   if [ -f "$CHANGES" ]; then
     while read -r c; do
+      case "$c" in
+        disabled:*) [[ "${c#disabled:}" =~ ^[A-Za-z0-9@._-]+$ ]] || continue ;;
+        ufw-rules:*) [[ "${c#ufw-rules:}" =~ ^[0-9]+,[0-9]+$ ]] || continue ;;
+      esac
       case "$c" in
         chrony-port0)
           sed -i '/^# advntp: client-only$/d;/^port 0$/d' /etc/chrony/chrony.conf 2>/dev/null || true
@@ -165,6 +181,7 @@ uninstall() {
   exit 0
 }
 if [ "$MODE" = uninstall ]; then uninstall; fi
+migrate_changes
 
 # ======================================================================
 echo "${B}Advanced Time Server — server installer${N}   (log: $LOG)"
@@ -469,8 +486,11 @@ run systemctl enable advntpd
 run systemctl enable --now advntp-updater.path || warn "could not enable web updates (advntp-updater.path)"
 run systemctl enable --now advntp-gps.path || warn "could not enable the Dashboard GPS picker (advntp-gps.path)"
 # system setup is done by this installer: tell web updates not to redo it
-mkdir -p "$DATA/updates"; rm -f "$DATA/updates/setup" "$DATA/updates/setup-failed"
-"$BIN" setup-version >"$DATA/updates/setup-done" 2>/dev/null || true
+# (written as the service user: root never writes through a link in its folder)
+[ -L "$DATA/updates" ] && rm -f "$DATA/updates"
+runuser -u advntp -- mkdir -p "$DATA/updates"
+rm -f "$DATA/updates/setup" "$DATA/updates/setup-failed" "$DATA/updates/setup-done"
+"$BIN" setup-version 2>/dev/null | runuser -u advntp -- tee "$DATA/updates/setup-done" >/dev/null || true
 run systemctl restart advntpd
 UP=0
 for _ in $(seq 1 30); do

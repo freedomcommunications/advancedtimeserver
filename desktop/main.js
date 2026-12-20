@@ -127,10 +127,12 @@ const psq = s => "'" + String(s).replace(/'/g, "''") + "'"; // PowerShell single
 const shq = s => "'" + String(s).replace(/'/g, "'\\''") + "'"; // POSIX single-quote
 
 // Linux: pkexec can't read binaries inside the (user-mounted) AppImage, so
-// copy the agent to a temp file first.
+// copy the agent to a temp file first — in a new private folder (mode 0700),
+// so no other user can swap it before it runs as root.
 function tempCopyOfAgent() {
-  const dst = path.join(os.tmpdir(), `advntp-client-${process.pid}`);
-  fs.copyFileSync(agentBinary(), dst);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'advntp-'));
+  const dst = path.join(dir, 'advntp-client');
+  fs.copyFileSync(agentBinary(), dst, fs.constants.COPYFILE_EXCL);
   fs.chmodSync(dst, 0o755);
   return dst;
 }
@@ -147,7 +149,7 @@ async function elevated(args) {
   if (isLinux) {
     const tmp = tempCopyOfAgent();
     const r = await run('pkexec', [tmp, ...args]);
-    fs.rmSync(tmp, { force: true });
+    fs.rmSync(path.dirname(tmp), { recursive: true, force: true });
     if (r.code === 126 || r.code === 127) return { ok: false, error: 'Cancelled, or pkexec is not available. In a terminal run: sudo advntp-client ' + args.join(' ') };
     return r.code === 0 ? { ok: true, out: r.out } : { ok: false, error: r.out || `failed (exit ${r.code})` };
   }
@@ -228,9 +230,14 @@ ipcMain.handle('setClockOnce', async () => {
   return { ok: true, message: m ? 'Clock adjusted by ' + m[1] : 'Clock was already within 1 ms or so — nothing to change.' };
 });
 
-ipcMain.handle('openExternal', (_e, url) => {
-  if (/^https?:\/\//.test(url)) shell.openExternal(url);
-});
+// Only web addresses leave the app (never file:, smb: or other schemes).
+function openWebLink(url) {
+  try {
+    const u = new URL(String(url));
+    if (u.protocol === 'https:' || u.protocol === 'http:') shell.openExternal(u.href);
+  } catch (_) { /* not a URL */ }
+}
+ipcMain.handle('openExternal', (_e, url) => openWebLink(url));
 
 // ---------- window ----------
 
@@ -242,7 +249,9 @@ function createWindow() {
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
-  win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
+  win.webContents.setWindowOpenHandler(({ url }) => { openWebLink(url); return { action: 'deny' }; });
+  // the window only ever shows the app's own page
+  win.webContents.on('will-navigate', (e, url) => { e.preventDefault(); openWebLink(url); });
 }
 
 if (!app.requestSingleInstanceLock()) {
