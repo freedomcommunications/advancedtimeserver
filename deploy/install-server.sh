@@ -112,7 +112,15 @@ if [ "$MODE" = update ]; then
   fi
   OLD="$(git_repo rev-parse --short HEAD)"
   step "Pulling updates into $REPO"
-  git_repo pull --ff-only --tags || die "git pull failed (network / credentials / diverged branch)"
+  git_repo fetch --tags origin || die "git fetch failed (network / GitHub login)"
+  BR="$(git_repo symbolic-ref -q --short HEAD || echo main)"
+  if git_repo merge-base --is-ancestor HEAD "origin/$BR" 2>/dev/null; then
+    git_repo merge --ff-only "origin/$BR" || die "git merge failed"
+  else
+    # the project moved to a new repo with its own history: take that one
+    warn "this checkout doesn't share history with $(git_repo remote get-url origin) — switching to it"
+    git_repo checkout -B "$BR" "origin/$BR" || die "couldn't switch to origin/$BR"
+  fi
   NEW="$(git_repo rev-parse --short HEAD)"
   if [ "$OLD" = "$NEW" ]; then
     ok "already up to date ($(repo_version)) — reinstalling anyway"

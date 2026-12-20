@@ -17,8 +17,12 @@ import (
 // advntp-updater.service then runs "advntpd apply-update" as root, which runs
 // this. It is safe to run any number of times.
 
+// projectRepo: where the project lives on GitHub. The server's own checkout
+// (for "sudo advntp-update") is pointed here by the system setup.
+const projectRepo = "https://github.com/freedomcommunications/advancedtimeserver.git"
+
 // setupVersion goes up whenever systemSetupScript changes.
-const setupVersion = "1.0.7"
+const setupVersion = "1.1.1"
 
 const systemSetupScript = `
 set -u
@@ -75,6 +79,34 @@ systemctl daemon-reload
 systemctl enable --now advntp-gps.path || { log "could not start the GPS helper (advntp-gps.path)"; exit 4; }
 systemctl enable gpsd.socket 2>/dev/null || true
 systemctl restart gpsd.socket gpsd 2>/dev/null || true
+# ---- project folder: follow the project's current GitHub repo ----
+# The server's git checkout (used by "sudo advntp-update") is switched to the
+# new repo and brought up to date there. Never fails the update: if GitHub
+# can't be reached or asks for a login, "sudo advntp-update" finishes it.
+NEWREPO="` + projectRepo + `"
+UPD=/usr/local/bin/advntp-update
+REPO="$(sed -n 's|^exec "\(.*\)/deploy/install-server.sh" --update$|\1|p' "$UPD" 2>/dev/null | head -1)"
+if [ -n "$REPO" ] && [ -d "$REPO/.git" ] && command -v git >/dev/null; then
+  OWN="$(stat -c %U "$REPO")"
+  g() { if [ "$OWN" = root ]; then GIT_TERMINAL_PROMPT=0 git -C "$REPO" "$@"; else sudo -u "$OWN" -H env GIT_TERMINAL_PROMPT=0 git -C "$REPO" "$@"; fi; }
+  CUR="$(g remote get-url origin 2>/dev/null || true)"
+  if [ "${CUR%.git}" != "${NEWREPO%.git}" ]; then
+    if [ -n "$CUR" ]; then g remote set-url origin "$NEWREPO"; else g remote add origin "$NEWREPO"; fi
+    log "repo: project folder $REPO now follows $NEWREPO (was ${CUR:-none})"
+  fi
+  if timeout 90 bash -c "$(declare -f g); OWN='$OWN' REPO='$REPO'; g fetch -q origin" 2>/dev/null; then
+    BR="$(g symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||')"; BR="${BR:-main}"
+    if [ -n "$(g status --porcelain --untracked-files=no)" ]; then
+      log "repo: $REPO has local changes, left as it is"
+    elif g merge-base --is-ancestor HEAD "origin/$BR" 2>/dev/null; then
+      g merge -q --ff-only "origin/$BR" && log "repo: project folder is up to date"
+    else
+      g checkout -q -B "$BR" "origin/$BR" && g branch -q --set-upstream-to="origin/$BR" "$BR" && log "repo: project folder now matches the new repo"
+    fi
+  else
+    log "repo: couldn't download from GitHub yet (it may need a login) — run sudo advntp-update on the server once"
+  fi
+fi
 log "done"
 `
 
@@ -121,7 +153,7 @@ func runSystemSetup(dataDir string) {
 	if err == nil {
 		bin, _ = filepath.EvalSymlinks(bin)
 	}
-	web.WriteUpdateStatus(web.UpdateStatus{State: "applying", Version: version, Message: "finishing the update: installing GPS tools"})
+	web.WriteUpdateStatus(web.UpdateStatus{State: "applying", Version: version, Message: "finishing the update (system setup)"})
 	cmd := exec.Command("bash", "-c", systemSetupScript)
 	cmd.Env = append(os.Environ(), "BIN="+bin, "DATA="+dataDir, "PATH=/usr/sbin:/usr/bin:/sbin:/bin")
 	out, err := cmd.CombinedOutput()
@@ -136,5 +168,11 @@ func runSystemSetup(dataDir string) {
 	}
 	_ = os.WriteFile(setupDoneFile(dataDir), []byte(setupVersion), 0o644)
 	_ = os.Remove(req)
-	web.WriteUpdateStatus(web.UpdateStatus{State: "applied", Version: version, Message: "installed and running (GPS tools ready)"})
+	msg := "installed and running"
+	for _, l := range strings.Split(string(out), "\n") { // what happened to the project folder
+		if _, r, ok := strings.Cut(l, "system-setup: repo: "); ok {
+			msg += "; " + r
+		}
+	}
+	web.WriteUpdateStatus(web.UpdateStatus{State: "applied", Version: version, Message: msg})
 }
