@@ -1,0 +1,100 @@
+# Builds every installer and publishes a GitHub release. Nothing to upload by hand.
+#
+# Start a release on github.com:  Actions → Release → Run workflow → type the
+# version (e.g. v1.2.0) and, if you like, what changed → Run workflow.
+# GitHub tags the newest commit on the branch you picked, builds everything
+# (about 15–20 minutes) and publishes it on the Releases page.
+#
+# It also runs whenever a version tag appears some other way: pushed from GitHub
+# Desktop, or made by drafting a release yourself on the Releases page (your
+# text is kept; the files and a "which file" guide are added to it).
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, e.g. v1.2.0 (an existing one is built again)"
+        required: true
+      notes:
+        description: "What changed (optional, shown on the release)"
+        required: false
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write # create the tag and the release, attach the files
+
+concurrency:
+  group: release-${{ github.event.inputs.version || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      TAG: ${{ github.event.inputs.version || github.ref_name }}
+      NOTES: ${{ github.event.inputs.notes }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # tags + history: the version comes from the tag
+
+      - name: Pick the version
+        run: |
+          case "$TAG" in v*) ;; *) TAG="v$TAG"; echo "TAG=$TAG" >> "$GITHUB_ENV";; esac
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The version must look like v1.2.0 (got $TAG)"; exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            echo "Building existing tag $TAG"
+            git checkout -q "$TAG"
+          else
+            echo "Tagging $(git rev-parse --short HEAD) as $TAG"
+            git tag -a "$TAG" -m "${NOTES:-Advanced Time Server ${TAG#v}}"
+            git push origin "$TAG" # a tag pushed by this workflow doesn't start it again
+          fi
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Build tools (NSIS for the Windows installer, lipo for the Mac app)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q nsis llvm-18
+          sudo ln -sf /usr/bin/llvm-lipo-18 /usr/local/bin/lipo
+
+      - name: Build everything (server, Windows, Mac, Linux, relay, update files)
+        env:
+          ADVNTP_SIGNING_KEY_DATA: ${{ secrets.ADVNTP_SIGNING_KEY }} # repo Settings → Secrets and variables → Actions
+        run: bash ci/release.sh "$TAG"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+            # keep what you wrote on a release you made yourself; add the file guide once
+            BODY=$(gh release view "$TAG" --json body -q .body)
+            if [ -z "$BODY" ]; then
+              gh release edit "$TAG" --notes-file release-notes.md
+            elif ! grep -q "Which file do I need" <<<"$BODY"; then
+              printf '%s\n\n' "$BODY" > notes.md
+              sed -n '/^### Which file do I need/,$p' release-notes.md >> notes.md
+              gh release edit "$TAG" --notes-file notes.md
+            fi
+          else
+            gh release create "$TAG" release-assets/* --title "Advanced Time Server ${TAG#v}" --notes-file release-notes.md --verify-tag
+          fi

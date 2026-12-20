@@ -1,0 +1,62 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Version comes from the desktop app's package.json, so every client matches.
+def pkg = new groovy.json.JsonSlurper().parse(rootProject.file('../desktop/package.json'))
+def ver = pkg.version as String
+def parts = ver.tokenize('.').collect { it as int }
+
+// Release signing key (private repo only — never publish it). Created once by build-apk.sh.
+def ksFile = rootProject.file('../release/signing/android/keystore.properties')
+def ks = new Properties()
+if (ksFile.exists()) ksFile.withInputStream { ks.load(it) }
+
+android {
+    namespace 'net.advntp.client'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'net.advntp.client'
+        minSdk 29          // Android 10+: needed for certificate pinning in the admin view
+        targetSdk 34
+        versionCode parts[0] * 10000 + parts[1] * 100 + parts[2]
+        versionName ver
+    }
+
+    signingConfigs {
+        release {
+            if (ksFile.exists()) {
+                storeFile rootProject.file('../release/signing/android/' + ks['storeFile'])
+                storePassword ks['storePassword']
+                keyAlias ks['keyAlias']
+                keyPassword ks['keyPassword']
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig ksFile.exists() ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    lint {
+        checkReleaseBuilds false   // don't let lint warnings stop a release build
+        abortOnError false
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    // The time engine (advntp-client built for Android's processors) ships as
+    // lib/<abi>/libadvntp.so and must be unpacked to run.
+    packaging {
+        jniLibs {
+            useLegacyPackaging true
+        }
+    }
+}

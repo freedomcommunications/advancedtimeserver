@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Admin login · Advanced Time Server</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="login">
+  <div class="card">
+    <h3>Advanced Time Server</h3><p class="muted" style="margin-top:-6px">Admin login</p>
+    <form id="f">
+      <label>Username</label>
+      <input id="u" autocomplete="username" required autofocus>
+      <label>Password</label>
+      <input id="p" type="password" autocomplete="current-password" required>
+      <div style="margin-top:16px"><button class="primary" style="width:100%">Sign in</button></div>
+      <div class="err" id="err"></div>
+    </form>
+  </div>
+  <p class="muted" style="text-align:center"><a href="/">← back to clock</a></p>
+</div>
+<script>
+document.getElementById('f').onsubmit = async e => {
+  e.preventDefault();
+  const r = await fetch('/api/login', {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({username: u.value, password: p.value})});
+  if (r.ok) location.href = '/admin';
+  else document.getElementById('err').textContent = (await r.json()).error || 'login failed';
+};
+</script>
+</body>
+</html>

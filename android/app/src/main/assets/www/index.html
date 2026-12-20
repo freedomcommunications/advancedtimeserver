@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' file:; script-src 'self' file:; style-src 'self' 'unsafe-inline' file:; img-src 'self' file: data:">
+<title>Advanced Time Client</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="banner" class="banner hide"></div>
+
+<!-- clock header (always visible once approved) -->
+<section id="clockView" class="hide">
+  <div class="clock">
+    <div class="time" id="time">--:--:--</div>
+    <div class="date" id="date">&nbsp;</div>
+    <div class="pills"><span class="pill" id="syncPill"></span><span class="pill" id="refPill"></span></div>
+  </div>
+  <div class="grid">
+    <div class="stat"><b id="sOff">-</b><span>offset</span></div>
+    <div class="stat"><b id="sDelay">-</b><span>round trip</span></div>
+    <div class="stat"><b id="sLast">-</b><span>last check</span></div>
+  </div>
+  <div class="card">
+    <div class="row"><h3>Offset history</h3><span class="muted small" id="histInfo"></span></div>
+    <canvas id="chart" height="110"></canvas>
+  </div>
+  <div class="card">
+    <h3>Sync</h3>
+    <label class="switch"><input type="checkbox" id="setClock"><span>Keep this computer's clock in sync</span></label>
+    <div class="muted small" id="setClockHint"></div>
+    <label>Check every</label>
+    <select id="interval">
+      <option value="16">16 seconds</option><option value="32">32 seconds</option><option value="64">1 minute</option>
+      <option value="128">2 minutes</option><option value="256">4 minutes</option><option value="512">8 minutes</option><option value="1024">17 minutes</option>
+    </select>
+    <div class="actions">
+      <button id="syncNow">Check now</button>
+      <button id="macSet" class="hide">Set Mac clock now…</button>
+    </div>
+    <div class="muted small" id="adjustInfo"></div>
+  </div>
+  <div class="card">
+    <div class="row"><h3>Time server</h3><button class="link" id="chgServer">Change address</button></div>
+    <div class="small mono" id="srvAddr"></div>
+    <form id="srvForm" class="hide">
+      <label>New address of the same server (e.g. its new IP)</label>
+      <input id="srvNew" placeholder="192.168.1.20">
+      <div class="actions"><button type="button" id="srvCancel">Cancel</button><button class="primary">Save</button></div>
+      <div class="err" id="srvErr"></div>
+    </form>
+  </div>
+  <div class="card">
+    <div class="row"><h3>Key</h3><span class="pill ok">registration successful</span></div>
+    <div class="small" id="keyInfo"></div>
+    <div class="muted small" id="keyEvent"></div>
+  </div>
+</section>
+
+<!-- setup -->
+<section id="setupView" class="hide">
+  <div class="hero">
+    <img src="icon.png" alt="" width="72" height="72">
+    <h2>Connect to your time server</h2>
+    <p class="muted">The server only gives time to devices it has approved. Register this device, then approve it on the server's admin page.</p>
+  </div>
+  <form class="card" id="regForm">
+    <label>Server</label>
+    <input id="fServer" placeholder="192.168.1.10  or  https://timeserver:8443" required>
+    <label>Device name</label>
+    <input id="fName">
+    <p class="muted small" style="margin:10px 0 0">You'll be asked for the server's admin username and password. They're only used to request this device's key and are never stored.</p>
+    <div class="actions"><button class="primary" id="regBtn">Register</button><button type="button" id="adminOnly" class="hide">Admin only</button></div>
+    <p class="muted small hide" id="adminOnlyHint" style="margin:8px 0 0"><b>Admin only</b> opens the server's admin pages (approve clients, new keys…) without registering this device.</p>
+    <div class="err" id="regErr"></div>
+  </form>
+</section>
+
+<!-- pending / refused -->
+<section id="waitView" class="hide">
+  <div class="hero">
+    <div class="spinner" id="spinner"></div>
+    <h2 id="waitTitle">Waiting for approval</h2>
+    <p class="muted" id="waitText"></p>
+    <div class="actions center">
+      <button class="primary" id="openAdmin">Open admin page</button>
+      <button id="cancelReg">Cancel registration</button>
+    </div>
+  </div>
+</section>
+
+<!-- system integration + footer -->
+<section id="footer" class="hide">
+  <div class="card" id="svcCard">
+    <h3>This computer</h3>
+    <div id="svcText" class="small"></div>
+    <div class="actions"><button id="svcBtn"></button></div>
+    <div class="err" id="svcErr"></div>
+  </div>
+  <div class="foot muted small">
+    <div id="footInfo"></div>
+    <div class="actions"><button class="link" id="footAdmin">Admin page</button><button class="link danger" id="forget">Forget registration</button></div>
+  </div>
+</section>
+
+<div class="modal hide" id="fpModal"><div class="card">
+  <h3>Trust this server?</h3>
+  <p class="small">The server's certificate fingerprint is:</p>
+  <pre id="fpText"></pre>
+  <p class="small muted">It should match the one in the server log (<span class="mono">journalctl -u advntpd</span>). The app remembers it and will refuse to talk to an impostor later.</p>
+  <div class="actions right"><button id="fpNo">Cancel</button><button class="primary" id="fpYes">Trust this server</button></div>
+</div></div>
+
+<div class="modal hide" id="loginModal"><form class="card" id="loginForm">
+  <h3>Admin login required</h3>
+  <p class="small muted" style="margin-top:0">Enter the admin username and password of <span class="mono" id="lmServer"></span> to request a key for this device. They're sent once over the verified connection and not saved.</p>
+  <label>Admin username</label>
+  <input id="lmUser" autocomplete="username" required>
+  <label>Admin password</label>
+  <input id="lmPass" type="password" autocomplete="current-password" required>
+  <div class="err" id="lmErr"></div>
+  <div class="actions right"><button type="button" id="lmCancel">Cancel</button><button class="primary" id="lmOk">Request key</button></div>
+</form></div>
+
+<script src="android-bridge.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

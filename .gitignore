@@ -1,0 +1,20 @@
+# build output (recreated by build.sh and desktop/build-all.sh)
+/bin/
+/dist/
+/desktop/bin/
+/desktop/dist/
+/desktop/node_modules/
+# Android build output (android/build-apk.sh)
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/local.properties
+# local test data
+/dev/
+# macOS Finder files
+.DS_Store
+# Release files are built and published by GitHub (Actions → Release), and the
+# signing keys in release/signing/ never go into git: GitHub gets the update key
+# from the ADVNTP_SIGNING_KEY secret. Keep a backup of release/signing/ yourself.
+/release/
+/android/build-apk.log

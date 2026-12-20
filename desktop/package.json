@@ -1,0 +1,92 @@
+{
+  "name": "advntp-desktop",
+  "productName": "Advanced Time Client",
+  "version": "1.1.0",
+  "description": "Advanced Time Client — desktop client for Advanced Time Server",
+  "author": "Advanced Time Server",
+  "homepage": "https://example.invalid/advntp",
+  "main": "main.js",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win dir -p never && cd build && makensis -DSRC=../dist/win-unpacked -DVERSION=%npm_package_version% -DOUT=../dist/advntp-setup.exe installer.nsi",
+    "dist:mac": "electron-builder --mac -p never",
+    "dist:linux": "electron-builder --linux -p never"
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.advntp.client",
+    "productName": "Advanced Time Client",
+    "artifactName": "advntp-${version}-${os}-${arch}.${ext}",
+    "files": [
+      "main.js",
+      "preload.js",
+      "renderer/**",
+      "build/icon.png",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "bin/${os}-${arch}",
+        "to": "bin"
+      }
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "dir",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "zip",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "category": "public.app-category.utilities",
+      "identity": null,
+      "executableName": "Advanced Time Client",
+      "mergeASARs": true
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "deb",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "category": "Utility",
+      "maintainer": "Advanced Time Client <advntp@example.invalid>",
+      "executableName": "advntp",
+      "synopsis": "Advanced Time Client — authenticated time from your Advanced Time Server"
+    },
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://example.invalid/advntp/"
+      }
+    ],
+    "executableName": "advntp"
+  }
+}
