@@ -69,3 +69,20 @@ func TestDisciplineSteps(t *testing.T) {
 		t.Fatalf("delay spike should be skipped, got %q", w)
 	}
 }
+
+func TestRateDirection(t *testing.T) {
+	msd := func(v float64) time.Duration { return time.Duration(v * 1e6) }
+	sec := func(v float64) time.Duration { return time.Duration(v * 1e9) }
+	// radio (LattePanda, Windows): told +1000 ppm the offset rose 4.1 → 21.1 ms
+	// in 15.4 s; told −1000 ppm it fell 129.0 → 114.2 ms in 15.4 s
+	g1, g2 := (21.059-4.106)/15.37, (114.180-129.021)/15.38 // ms per s
+	if s := rateDirection(0, msd(g1*20), msd(g1*20+g2*20), sec(20), sec(20), 1000e-6); s > -0.5 {
+		t.Fatalf("radio: want backwards (≈ −1), got %.2f", s)
+	}
+	// a normal clock drifting −40 ppm: +1000 → runs +960, −1000 → runs −1040
+	o1 := -0.960 * 20 // ms after 20 s
+	o2 := o1 + 1.040*20
+	if s := rateDirection(0, msd(o1), msd(o2), sec(20), sec(20), 1000e-6); s < 0.9 || s > 1.1 {
+		t.Fatalf("normal clock: want ≈ +1, got %.2f", s)
+	}
+}

@@ -47,6 +47,8 @@ type Agent struct {
 	remoteBusy  bool        // carrying out a pushed update / reboot
 	wake        chan struct{}
 
+	rateChecked bool // the clock-rate direction was checked (once per start)
+
 	adminFails int       // wrong computer-admin logins in a row (system agent)
 	adminWait  time.Time // no more tries until then
 }
@@ -266,6 +268,29 @@ func (a *Agent) tick() time.Duration {
 	if !rekeyed && time.Since(a.lastQuery) < c.interval() {
 		return minDur(c.interval()-time.Since(a.lastQuery), checkinEvery-time.Since(a.lastCheckin))
 	}
+	if a.system && !a.rateChecked {
+		// before the first correction: which way does this computer's clock
+		// speed control work? (Windows: checked once, then remembered)
+		a.mu.Lock()
+		allowed := a.setClockAllowed()
+		a.mu.Unlock()
+		if allowed {
+			a.rateChecked = true
+			msg := checkRateDirection(func() (time.Duration, error) {
+				r, err := bestOf(&c, 4)
+				if err != nil {
+					return 0, err
+				}
+				return r.Offset, nil
+			}, filepath.Dir(a.path))
+			if msg != "" {
+				log.Printf("agent: %s", msg)
+				a.mu.Lock()
+				a.lastEvent = time.Now().Format("15:04:05") + ": " + msg
+				a.mu.Unlock()
+			}
+		}
+	}
 	r, err := bestOf(&c, 4)
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -299,7 +324,11 @@ func (a *Agent) tick() time.Duration {
 			a.lastAdjust = time.Now().Format("15:04:05") + ": " + a.disc.Status
 		}
 	} else if a.disc != nil {
-		a.disc = nil // clock setting turned off: start fresh next time
+		// clock setting turned off: put the clock back to its normal speed
+		// (the last speed-up/slow-down would otherwise stay in force) and
+		// start fresh next time
+		resetRate()
+		a.disc = nil
 	}
 	return minDur(c.interval(), checkinEvery)
 }

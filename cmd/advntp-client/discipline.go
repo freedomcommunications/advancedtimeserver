@@ -148,3 +148,13 @@ func (d *discipline) update(offset, delay time.Duration) (string, error) {
 	}
 	return "slewing", nil
 }
+
+// rateDirection: offsets o0, o1, o2 (server − clock) measured with the clock
+// told to run +probe for d1, then −probe for d2. Running fast makes the
+// offset fall, so this is ≈ +1 where the rate setting works as it should and
+// ≈ −1 where it works backwards (the clock's own drift cancels out).
+func rateDirection(o0, o1, o2, d1, d2 time.Duration, probe float64) float64 {
+	g1 := (o1 - o0).Seconds() / d1.Seconds() // how fast the offset moved while told "fast"
+	g2 := (o2 - o1).Seconds() / d2.Seconds() // ... while told "slow"
+	return -(g1 - g2) / (2 * probe)
+}
