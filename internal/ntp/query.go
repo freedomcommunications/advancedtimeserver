@@ -82,7 +82,10 @@ func Query(addr string, key *Key, timeout time.Duration) (*Result, error) {
 	n, err := conn.Read(buf)
 	t4 := time.Now()
 	if err != nil {
-		return nil, fmt.Errorf("no reply (not approved yet, wrong key, or blocked): %w", err)
+		if key != nil { // our own server: it stays silent for keys it doesn't accept
+			return nil, fmt.Errorf("no reply (not approved yet, wrong key, or blocked): %w", err)
+		}
+		return nil, errors.New("no reply (this time server didn't answer within " + timeout.String() + ")")
 	}
 	resp, mac, err := Parse(buf[:n])
 	if err != nil {
