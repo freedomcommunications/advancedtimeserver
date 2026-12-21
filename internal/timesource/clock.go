@@ -10,7 +10,7 @@ import (
 	"hash/fnv"
 	"log"
 	"net"
-	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,11 +20,14 @@ import (
 
 type Upstream struct {
 	Server  string  `json:"server"`
+	NTS     bool    `json:"nts"` // authenticated with Network Time Security
 	OK      bool    `json:"ok"`
 	Error   string  `json:"error,omitempty"`
 	Offset  float64 `json:"offset_ms"`
 	Delay   float64 `json:"delay_ms"`
 	Stratum uint8   `json:"stratum"`
+	State   string  `json:"state,omitempty"` // used | rejected | standby (when OK)
+	Note    string  `json:"note,omitempty"`
 }
 
 type Status struct {
@@ -58,10 +61,12 @@ type Clock struct {
 
 	gps       *gpsWatcher
 	gpsCancel context.CancelFunc
+
+	nts map[string]*ntp.NTSClient // NTS associations (keys, cookies) by host; Run goroutine only
 }
 
 func New(st *store.Store) *Clock {
-	return &Clock{st: st, kick: make(chan struct{}, 1), stratum: 16, gps: newGPSWatcher()}
+	return &Clock{st: st, kick: make(chan struct{}, 1), stratum: 16, gps: newGPSWatcher(), nts: map[string]*ntp.NTSClient{}}
 }
 
 // Now returns the best estimate of true time.
@@ -199,49 +204,144 @@ func (c *Clock) syncLocal(s store.Settings) {
 	c.apply(0, uint8(st), ntp.RefIDString("LOCL"), "LOCL", "local", 0)
 }
 
+// NTSPrefix marks a server that is used with Network Time Security,
+// e.g. "nts:time.cloudflare.com" in the server list.
+const NTSPrefix = "nts:"
+
+// sampleServer asks one server a few times and keeps the answer with the
+// shortest round trip (the least disturbed by network queues).
+func (c *Clock) sampleServer(srv string, nts *ntp.NTSClient) (*ntp.Result, error) {
+	var best *ntp.Result
+	var lastErr error
+	for i := 0; i < 3; i++ {
+		var r *ntp.Result
+		var err error
+		if nts != nil {
+			r, err = nts.Query(3 * time.Second)
+		} else {
+			r, err = ntp.Query(srv, nil, 3*time.Second)
+		}
+		if err != nil {
+			lastErr = err
+		} else if best == nil || r.Delay < best.Delay {
+			best = r
+		}
+		if i < 2 {
+			time.Sleep(2 * time.Second) // polite spacing: public servers limit bursts
+		}
+	}
+	if best == nil {
+		return nil, lastErr
+	}
+	return best, nil
+}
+
 func (c *Clock) syncInternet(s store.Settings, label string) {
-	var results []*ntp.Result
-	ups := make([]Upstream, 0, len(s.InternetServers))
+	type answer struct {
+		r   *ntp.Result
+		nts bool
+	}
+	ups := make([]Upstream, len(s.InternetServers))
+	ans := make([]answer, len(s.InternetServers))
 	var wg sync.WaitGroup
-	var mu sync.Mutex
-	for _, srv := range s.InternetServers {
+	for i, entry := range s.InternetServers {
+		srv, isNTS := strings.CutPrefix(strings.TrimSpace(entry), NTSPrefix)
+		srv = strings.TrimSpace(srv)
+		ups[i] = Upstream{Server: srv, NTS: isNTS}
+		var nc *ntp.NTSClient
+		if isNTS {
+			if nc = c.nts[srv]; nc == nil {
+				nc = ntp.NewNTSClient(srv)
+				c.nts[srv] = nc
+			}
+		}
 		wg.Add(1)
-		go func(srv string) {
+		go func(i int, srv string, nc *ntp.NTSClient) {
 			defer wg.Done()
-			r, err := ntp.Query(srv, nil, 3*time.Second)
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				ups = append(ups, Upstream{Server: srv, Error: err.Error()})
-				return
+			r, err := c.sampleServer(srv, nc)
+			switch {
+			case err != nil:
+				ups[i].Error = err.Error()
+			case r.Leap == ntp.LeapUnsync || r.Stratum >= 16:
+				ups[i].Error = "upstream unsynchronized"
+			default:
+				r.Server = srv
+				ans[i] = answer{r, nc != nil}
+				ups[i].OK, ups[i].Offset, ups[i].Delay, ups[i].Stratum = true, ms(r.Offset), ms(r.Delay), r.Stratum
 			}
-			if r.Leap == ntp.LeapUnsync || r.Stratum >= 16 {
-				ups = append(ups, Upstream{Server: srv, Error: "upstream unsynchronized"})
-				return
-			}
-			r.Server = srv
-			results = append(results, r)
-			ups = append(ups, Upstream{Server: srv, OK: true, Offset: ms(r.Offset), Delay: ms(r.Delay), Stratum: r.Stratum})
-		}(srv)
+		}(i, srv, nc)
 	}
 	wg.Wait()
-	sort.Slice(ups, func(i, j int) bool { return ups[i].Server < ups[j].Server })
+
+	// NTS answers can't have been tampered with, so when any NTS server
+	// answers, only NTS servers decide the time; plain NTP is the fallback.
+	haveNTS := false
+	for _, a := range ans {
+		haveNTS = haveNTS || (a.r != nil && a.nts)
+	}
+	var cs []candidate
+	for i, a := range ans {
+		if a.r == nil {
+			continue
+		}
+		if haveNTS && !a.nts {
+			ups[i].State, ups[i].Note = "standby", "plain NTP: only used when no NTS server answers"
+			continue
+		}
+		// how far off this answer could be: half the round trip plus the
+		// server's own distance to its reference, and a little for jitter
+		lambda := a.r.Delay.Seconds()/2 + a.r.RootDelay.Seconds()/2 + a.r.RootDisp.Seconds() + 0.001
+		cs = append(cs, candidate{idx: i, off: a.r.Offset.Seconds(), lambda: lambda})
+	}
+	keep := selectTrue(cs)
+	kept := map[int]bool{}
+	for _, k := range keep {
+		kept[k] = true
+	}
+	for k, x := range cs {
+		switch {
+		case keep == nil:
+			ups[x.idx].State, ups[x.idx].Note = "rejected", "no majority of servers agree"
+		case kept[k]:
+			ups[x.idx].State = "used"
+		default:
+			ups[x.idx].State, ups[x.idx].Note = "rejected", "disagrees with the other servers"
+		}
+	}
 	c.mu.Lock()
 	c.upstreams = ups
 	c.mu.Unlock()
-	if len(results) == 0 {
+
+	switch {
+	case len(cs) == 0:
 		c.fail(label, "no internet time server answered")
 		log.Printf("timesource: no upstream answered")
 		return
+	case keep == nil:
+		c.fail(label, "the internet time servers disagree with each other — add more servers so a majority can agree")
+		log.Printf("timesource: upstreams disagree, no majority — keeping the last good time")
+		return
 	}
-	// Median offset is robust against one bad/falseticking server.
-	sort.Slice(results, func(i, j int) bool { return results[i].Offset < results[j].Offset })
-	best := results[len(results)/2]
+	if len(keep) < len(cs) {
+		var bad []string
+		for k, x := range cs {
+			if !kept[k] {
+				bad = append(bad, ups[x.idx].Server)
+			}
+		}
+		log.Printf("timesource: ignoring %s (disagrees with the other servers)", strings.Join(bad, ", "))
+	}
+	off, bi := combine(cs, keep)
+	best := ans[cs[bi].idx].r
 	st := best.Stratum + 1
 	if st > 15 {
 		st = 15
 	}
-	c.apply(best.Offset, st, refIDForHost(best.Server), best.Server, label, best.Delay)
+	name := best.Server
+	if ans[cs[bi].idx].nts {
+		name += ", NTS-authenticated"
+	}
+	c.apply(time.Duration(off*float64(time.Second)), st, refIDForHost(best.Server), name, label, best.Delay+best.RootDelay)
 }
 
 func refIDForHost(h string) uint32 {

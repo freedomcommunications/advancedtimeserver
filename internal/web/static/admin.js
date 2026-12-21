@@ -52,7 +52,12 @@ function render() {
   const ups = s.upstreams || [];
   $('upCard').classList.toggle('hide', ups.length === 0);
   $('upCard').style.gridColumn = '';
-  $('upBody').innerHTML = ups.map(u => `<tr><td>${esc(u.server)}</td><td>${u.ok ? pill('ok', 'ok') : `<span class="small" style="color:var(--bad)">${esc(u.error)}</span>`}</td>
+  const upState = u => !u.ok ? `<span class="small" style="color:var(--bad)">${esc(u.error)}</span>`
+    : u.state === 'used' ? pill('used', 'ok')
+    : u.state === 'rejected' ? pill('ignored', 'bad') + `<br><span class="small muted">${esc(u.note)}</span>`
+    : u.state === 'standby' ? pill('standby', '') + `<br><span class="small muted">${esc(u.note)}</span>`
+    : pill('ok', 'ok');
+  $('upBody').innerHTML = ups.map(u => `<tr><td>${esc(u.server)}<br>${u.nts ? '<span class="small" style="color:var(--ok)">🔒 NTS</span>' : '<span class="small muted">plain NTP</span>'}</td><td>${upState(u)}</td>
     <td>${u.ok ? u.offset_ms.toFixed(3) + ' ms' : ''}</td><td>${u.ok ? u.delay_ms.toFixed(2) + ' ms' : ''}</td><td>${u.ok ? u.stratum : ''}</td></tr>`).join('');
   const g = s.gps;
   const srcNote = data.settings.source === 'gps' ? pill('time source: GPS', 'ok')
@@ -911,3 +916,68 @@ document.addEventListener('click', e => {
   e.preventDefault();
   f(el.dataset.arg);
 });
+
+// ---------- backup and restore ----------
+$('bkForm').onsubmit = async e => {
+  e.preventDefault();
+  const pw = $('bkPw').value;
+  if (pw.length < 10) { $('bkMsg').innerHTML = pill('use at least 10 characters', 'bad'); return; }
+  if (pw !== $('bkPw2').value) { $('bkMsg').innerHTML = pill('the passwords don\'t match', 'bad'); return; }
+  $('bkGo').disabled = true; $('bkMsg').textContent = 'Making the backup…';
+  try {
+    const r = await fetch('/api/admin/backup', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Requested-With': 'advntp'}, body: JSON.stringify({password: pw})});
+    if (!r.ok) { let j = {}; try { j = await r.json(); } catch (_) {} throw new Error(j.error || r.statusText); }
+    const blob = await r.blob();
+    const name = (/filename="([^"]+)"/.exec(r.headers.get('Content-Disposition') || '') || [])[1] || 'advntp.advntp-backup';
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    $('bkPw').value = $('bkPw2').value = '';
+    $('bkMsg').innerHTML = pill('downloaded ' + name, 'ok');
+  } catch (err) { $('bkMsg').innerHTML = pill(err.message, 'bad'); }
+  finally { $('bkGo').disabled = false; }
+};
+
+let rsInfo = null;
+$('rsPick').onclick = () => $('rsFile').click();
+$('rsFile').onchange = () => {
+  const f = $('rsFile').files[0];
+  $('rsName').textContent = f ? f.name : 'no file chosen';
+  $('rsCheck').disabled = !f; $('rsGo').disabled = true; rsInfo = null; $('rsStatus').textContent = '';
+};
+$('rsPw').oninput = () => { $('rsGo').disabled = true; rsInfo = null; };
+async function restoreCall(check) {
+  const fd = new FormData();
+  fd.append('file', $('rsFile').files[0]); fd.append('password', $('rsPw').value);
+  if (check) fd.append('check', '1');
+  const r = await fetch('/api/admin/restore', {method: 'POST', headers: {'X-Requested-With': 'advntp'}, body: fd});
+  let j = {}; try { j = await r.json(); } catch (_) {}
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+$('rsCheck').onclick = async () => {
+  $('rsStatus').textContent = 'Checking…'; $('rsGo').disabled = true;
+  try {
+    rsInfo = await restoreCall(true);
+    $('rsStatus').innerHTML = pill('password OK', 'ok') + ` Backup of <b>${esc(rsInfo.server)}</b> made ${esc(new Date(rsInfo.created).toLocaleString(undefined, {hour12: !h24}))} by version ${esc(rsInfo.version)}: ` +
+      `<b>${rsInfo.clients}</b> client${rsInfo.clients === 1 ? '' : 's'}, <b>${rsInfo.users}</b> login${rsInfo.users === 1 ? '' : 's'}` + (rsInfo.certificate ? ', HTTPS certificate' : '') + '.';
+    $('rsGo').disabled = false;
+  } catch (err) { $('rsStatus').innerHTML = pill(err.message, 'bad'); }
+};
+$('rsGo').onclick = async () => {
+  if (!rsInfo) return;
+  if (!confirm(`Restore the backup of ${rsInfo.server}?\n\nEverything on this server is replaced by the backup: settings, logins, keys and all ${rsInfo.clients} clients. The server restarts, and you log in with the backup's admin login.`)) return;
+  $('rsGo').disabled = $('rsCheck').disabled = true; $('rsStatus').textContent = 'Restoring…';
+  try {
+    await restoreCall(false);
+    $('rsStatus').innerHTML = '⏳ Restored — the server is restarting…' + (rsInfo.certificate ? ' It now uses the backup\'s HTTPS certificate, so your browser may warn about the certificate once.' : '');
+    const end = Date.now() + 120000;
+    await new Promise(r => setTimeout(r, 4000));
+    while (Date.now() < end) {
+      try { const r = await fetch('/api/time', {cache: 'no-store'}); if (r.ok) { location.href = '/login'; return; } } catch (_) {}
+      await new Promise(r => setTimeout(r, 2000));
+    }
+    $('rsStatus').innerHTML = pill('the server hasn\'t come back yet — check it with: sudo systemctl status advntpd', 'warn');
+  } catch (err) { $('rsStatus').innerHTML = pill(err.message, 'bad'); $('rsCheck').disabled = false; }
+};

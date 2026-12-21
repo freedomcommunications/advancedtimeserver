@@ -35,6 +35,7 @@ type history struct {
 	path   string
 	series map[string][]histPoint
 	dirty  bool
+	frozen bool // a restore replaced history.json: don't overwrite it
 }
 
 func newHistory(dir string) *history {
@@ -90,10 +91,16 @@ func (h *history) trim(now time.Time) {
 	}
 }
 
+func (h *history) freeze() {
+	h.mu.Lock()
+	h.frozen = true
+	h.mu.Unlock()
+}
+
 func (h *history) save() {
 	h.mu.Lock()
 	h.trim(time.Now())
-	if !h.dirty {
+	if !h.dirty || h.frozen {
 		h.mu.Unlock()
 		return
 	}

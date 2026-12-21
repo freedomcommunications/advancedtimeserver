@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -50,10 +51,26 @@ type Settings struct {
 	ClientClock24h    bool     `json:"client_clock_24h"` // clients show their clock in 24-hour time
 }
 
+// defaultServers: five NTS servers (authenticated) from four operators —
+// Cloudflare, System76 (Virginia, Ohio), time.txryan.com and
+// Netnod — so no single operator can outvote the rest, plus two plain
+// servers as a fallback for networks that block NTS (TCP 4460). Chosen by
+// testing from the US East Coast; some NTS servers (e.g. PTB) are filtered
+// on the way and never answer there.
+var defaultServers = []string{
+	"nts:time.cloudflare.com", "nts:virginia.time.system76.com", "nts:ohio.time.system76.com",
+	"nts:time.txryan.com", "nts:nts.netnod.se",
+	"time.google.com", "1.pool.ntp.org",
+}
+
+// oldDefaultServers: the list before NTS; servers still using it unchanged
+// move to the new default.
+var oldDefaultServers = []string{"time.cloudflare.com", "time.google.com", "0.pool.ntp.org", "1.pool.ntp.org"}
+
 func DefaultSettings() Settings {
 	return Settings{
 		Source:            "internet",
-		InternetServers:   []string{"time.cloudflare.com", "time.google.com", "0.pool.ntp.org", "1.pool.ntp.org"},
+		InternetServers:   append([]string(nil), defaultServers...),
 		GPSDAddr:          "127.0.0.1:2947",
 		GPSFallback:       true,
 		LocalStratum:      10,
@@ -132,12 +149,13 @@ func (s *Store) SetAlerts(a AlertConfig) error {
 }
 
 type Store struct {
-	mu    sync.RWMutex
-	path  string
-	st    state
-	byKey map[uint32]*Client // key ID (current or old) → client
-	cache map[uint32][]byte  // derived key material
-	dirty bool
+	mu     sync.RWMutex
+	path   string
+	st     state
+	byKey  map[uint32]*Client // key ID (current or old) → client
+	cache  map[uint32][]byte  // derived key material
+	dirty  bool
+	frozen bool // a restore wrote state.json: never overwrite it again
 }
 
 func Open(dir string) (*Store, error) {
@@ -161,6 +179,9 @@ func Open(dir string) (*Store, error) {
 		s.st.BlockedMACs = map[string]*BlockedMAC{}
 	}
 	s.migrateUsersLocked()
+	if equalStrings(s.st.Settings.InternetServers, oldDefaultServers) {
+		s.st.Settings.InternetServers = append([]string(nil), defaultServers...)
+	}
 	if n := s.st.Settings.ServerName; n == "Time Server" || n == "Advanced NTP Service" { // old defaults
 		s.st.Settings.ServerName = DefaultSettings().ServerName
 	}
@@ -178,6 +199,10 @@ func Open(dir string) (*Store, error) {
 
 func (s *Store) Save() error {
 	s.mu.RLock()
+	if s.frozen {
+		s.mu.RUnlock()
+		return nil
+	}
 	b, err := json.MarshalIndent(s.st, "", "  ")
 	s.mu.RUnlock()
 	if err != nil {
@@ -251,4 +276,57 @@ func itoa(v uint64) string {
 		v /= 10
 	}
 	return string(b[i:])
+}
+
+// ---------- backup / restore ----------
+
+// Snapshot returns the whole state as saved in state.json (for backups).
+func (s *Store) Snapshot() ([]byte, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return json.MarshalIndent(s.st, "", "  ")
+}
+
+// Freeze stops all further saves: used right before a restore replaces
+// state.json and the server restarts into it.
+func (s *Store) Freeze() {
+	s.mu.Lock()
+	s.frozen = true
+	s.mu.Unlock()
+}
+
+// BackupSummary checks that b is a usable state.json and describes it.
+func BackupSummary(b []byte) (clients, users int, err error) {
+	var st state
+	if err := json.Unmarshal(b, &st); err != nil {
+		return 0, 0, errors.New("the backup's settings file is damaged")
+	}
+	if len(st.Masters) == 0 {
+		return 0, 0, errors.New("the backup has no master keys")
+	}
+	admins := 0
+	for _, u := range st.Users {
+		if u.Role == RoleAdmin || u.Role == "" {
+			admins++
+		}
+	}
+	if st.Admin != nil {
+		admins++
+	}
+	if admins == 0 {
+		return 0, 0, errors.New("the backup has no admin login")
+	}
+	return len(st.Clients), len(st.Users), nil
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }

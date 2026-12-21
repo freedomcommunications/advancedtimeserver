@@ -148,7 +148,8 @@
       <label><input type="radio" name="src" value="local"> <b>This server's own clock</b> <span class="muted">— no outside reference</span></label>
     </div>
     <label>Internet time servers the whole system uses (one per line) — also the backup when GPS has no fix</label>
-    <textarea id="s_servers" rows="5" class="mono"></textarea>
+    <textarea id="s_servers" rows="6" class="mono"></textarea>
+    <div class="small muted" style="margin-top:4px">Put <span class="mono">nts:</span> in front of a server to use <b>Network Time Security</b>: its answers are authenticated, so nobody on the path can feed this server a wrong time (needs outgoing TCP port 4460). For example <span class="mono">nts:time.cloudflare.com</span>, <span class="mono">nts:virginia.time.system76.com</span>, <span class="mono">nts:ohio.time.system76.com</span>, <span class="mono">nts:time.txryan.com</span>, <span class="mono">nts:nts.netnod.se</span>. Some NTS servers never answer from some networks (their larger packets get filtered on the way): if one keeps showing "no reply", replace it. When any NTS server answers, only NTS servers set the time and plain servers are a fallback. Use 4 or more so that a server that is wrong can be outvoted.</div>
     <label>Check internet servers every (seconds, 16 or more)</label>
     <input id="s_poll" type="number" min="16">
 
@@ -279,6 +280,28 @@
     </div>
     <div class="progress hide" id="cupdProg"><div id="cupdBar"></div></div>
     <div class="small" id="cupdStatus" style="margin-top:10px"></div>
+  </div>
+
+  <div class="card">
+    <h3 id="s-backup">Backup and restore</h3>
+    <p class="small" style="margin-top:0">A backup holds everything needed to bring this server back on a new disk or a new machine: settings, logins, master keys, every client and its key, alerts, the offset history and the HTTPS certificate. Restored onto a fresh install, all clients keep working without registering again. The file is encrypted with the password you choose here. Keep it somewhere other than this server, and don't lose the password: without it the backup can't be opened.</p>
+    <form id="bkForm" autocomplete="off">
+      <div class="grid3">
+        <div><label>Backup password (10+ characters)</label><input type="password" id="bkPw" autocomplete="new-password"></div>
+        <div><label>Repeat it</label><input type="password" id="bkPw2" autocomplete="new-password"></div>
+      </div>
+      <div class="actions"><button class="primary" id="bkGo">Download backup</button><span class="small" id="bkMsg"></span></div>
+    </form>
+    <hr>
+    <p class="small"><b>Restore</b> replaces everything on this server with the backup, including the logins: afterwards you log in with the backup's admin username and password. The server restarts, which pauses time service for a few seconds.</p>
+    <div class="actions" style="align-items:center">
+      <input type="file" id="rsFile" accept=".advntp-backup" class="hide">
+      <button class="filebtn" id="rsPick" type="button">📁 Choose backup file…</button>
+      <span class="mono small" id="rsName">no file chosen</span>
+    </div>
+    <div class="grid3"><div><label>The backup's password</label><input type="password" id="rsPw" autocomplete="off"></div></div>
+    <div class="actions"><button id="rsCheck" type="button" disabled>Check backup</button><button class="bad" id="rsGo" type="button" disabled>Restore this backup</button></div>
+    <div class="small" id="rsStatus"></div>
   </div>
 </section>
 </main>

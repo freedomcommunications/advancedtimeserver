@@ -112,6 +112,8 @@ func (w *Web) Handler() http.Handler {
 	m.HandleFunc("GET /api/admin/gps/devices", a(w.apiGPSDevices))
 	m.HandleFunc("POST /api/admin/gps/device", a(w.apiGPSSetDevice))
 	m.HandleFunc("POST /api/admin/password", a(w.apiPassword))
+	m.HandleFunc("POST /api/admin/backup", a(w.apiBackup))
+	m.HandleFunc("POST /api/admin/restore", a(w.apiRestore))
 	m.HandleFunc("POST /api/admin/update", a(w.apiUpdateUpload))
 	m.HandleFunc("POST /api/admin/client-update", a(w.apiClientUpdateUpload))
 	m.HandleFunc("POST /api/admin/client-update/push", a(w.apiClientUpdatePush))
@@ -382,9 +384,22 @@ func (w *Web) apiSettings(rw http.ResponseWriter, r *http.Request) {
 	}
 	var srv []string
 	for _, x := range s.InternetServers {
-		if x = strings.TrimSpace(x); x != "" {
+		x = strings.TrimSpace(x)
+		if host, nts := strings.CutPrefix(x, "nts:"); nts {
+			host = strings.TrimSpace(strings.TrimPrefix(host, "//"))
+			if host == "" {
+				errJSON(rw, 400, "write a server name after nts:, e.g. nts:time.cloudflare.com")
+				return
+			}
+			x = "nts:" + host
+		}
+		if x != "" {
 			srv = append(srv, x)
 		}
+	}
+	if len(srv) > 12 {
+		errJSON(rw, 400, "use at most 12 internet time servers")
+		return
 	}
 	if len(srv) == 0 && (s.Source == "internet" || s.GPSFallback) {
 		errJSON(rw, 400, "add at least one internet time server")

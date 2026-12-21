@@ -213,3 +213,4 @@ main{max-width:1180px;margin:0 auto;padding:24px}
 .alertrules label.check{margin:0;flex-wrap:wrap}
 .alertrules input[type=number]{width:76px;padding:4px 8px;display:inline-block}
 @media (max-width:560px){.problem{grid-template-columns:1fr}}
+hr{border:0;border-top:1px solid var(--line);margin:18px 0}

@@ -26,6 +26,8 @@ type Result struct {
 	RefID         uint32
 	ServerTime    time.Time
 	Authenticated bool
+	RootDelay     time.Duration // the server's own distance to its reference
+	RootDisp      time.Duration
 }
 
 // RefIDText renders the reference ID as ASCII or dotted IP.
@@ -115,5 +117,6 @@ func Query(addr string, key *Key, timeout time.Duration) (*Result, error) {
 	return &Result{
 		Server: addr, Offset: off, Delay: delay, Stratum: resp.Stratum,
 		Leap: resp.Leap, RefID: resp.RefID, ServerTime: t4.Add(off), Authenticated: authed,
+		RootDelay: shortToDuration(resp.RootDelay), RootDisp: shortToDuration(resp.RootDisp),
 	}, nil
 }
